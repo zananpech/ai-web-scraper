@@ -12,8 +12,10 @@ The project uses an object-oriented **Strategy Pattern** architecture:
 scraper/
 ├── __init__.py               # Top-level API exports
 ├── logging_config.py          # Centralized logger writing to stderr
-├── router.py                 # ScraperRouter strategy selection
-├── cli.py                    # Interactive console CLI entrypoint
+├── crawler.py                # Breadth-First Search (BFS) WebCrawler with retries
+├── formatters.py             # JSON and CSV output serializers
+├── router.py                 # ScraperRouter strategy selection and engine info
+├── cli.py                    # Console CLI entrypoint (interactive & headless flags)
 └── engines/
     ├── __init__.py           # Engine exports
     ├── base.py               # Abstract Base Class BaseScraperEngine
@@ -23,22 +25,27 @@ scraper/
 
 ### Key Components
 
+- **`WebCrawler`**: Breadth-First Search crawler managing level-by-level queue traversal, domain boundary enforcement, `visited` set cycle prevention, and item extraction delegation.
+- **`format_items`**: Utility supporting both `json` and `csv` export formats with automated header alignment and nested list flattening.
 - **`BaseScraperEngine`**: Abstract base class enforcing the standard `scrape(url, **kwargs)` contract.
 - **`BooksToScrapeEngine`**: Specialized rule-based engine parsing `books.toscrape.com` with BeautifulSoup.
 - **`GeminiEngine`**: Universal engine using Google Gemini AI (`gemini-2.5-flash`) for arbitrary web pages.
-- **`ScraperRouter`**: Inspects target URLs and automatically selects the optimal engine strategy.
-- **`logging_config`**: Structured logging routed strictly to `sys.stderr` so stdout remains clean for JSON output.
+- **`ScraperRouter`**: Inspects target URLs and automatically selects the optimal engine strategy with transparency banners.
+- **`logging_config`**: Structured logging routed strictly to `sys.stderr` so stdout remains clean for JSON/CSV output.
 
 ---
 
 ## Features
 
+- **Breadth-First Search (BFS) Web Crawler**: Discovers and queues internal links level by level up to user-specified `depth`.
+- **HTTP Retries & Backoff**: Automatic exponential backoff retries on transient network errors and status codes `429`, `500`, `502`, `503`, `504`.
+- **Partial Result Preservation**: If a page times out or the crawl is cancelled via `Ctrl+C`, collected items are safely preserved and returned rather than lost.
+- **CSV and JSON Export**: Export to formatted JSON or tabular CSV (for Excel and Google Sheets) via `--format csv`.
+- **Headless & Scriptable CLI**: Full command-line argument support (`--url`, `--depth`, `--format`, `--output`, `--fields`) for automated pipelines and cron jobs, with interactive fallback when run without flags.
+- **Engine Transparency**: Human-readable active engine banner and crawl statistics logged to `sys.stderr`.
+- **Cycle Prevention & Deduplication**: Maintains a `visited` set to avoid revisiting URLs and deduplicates scraped items across pages.
+- **Same-Domain Boundary Enforcement**: Restricts crawler traversal strictly to the origin domain while ignoring static media files.
 - **Generic Product Schema**: Standardized output across engines: `title`, `price`, `rating`.
-- **Auto-Routing Strategy**:
-  - `books.toscrape.com` URLs route to `BooksToScrapeEngine`.
-  - External website URLs route to `GeminiEngine`.
-- **Interactive Console Input**: Prompt for target URL and optional custom extraction fields.
-- **Deduplication**: Automatically filters out duplicate product entries.
 - **HTML Preprocessing**: Strips DOM clutter (`<script>`, `<style>`, `<header>`, `<footer>`, `<nav>`, `<svg>`) before LLM analysis.
 
 ---
@@ -82,10 +89,39 @@ Or via the installed package command:
 uv run books-scraper
 ```
 
-### Example 1: `books.toscrape.com` (BeautifulSoup Engine)
+### CLI Command-Line Arguments (Non-Interactive / Headless Mode)
+
+You can pass arguments to run headlessly without interactive prompts:
+
+```bash
+uv run books-scraper --url <URL> [--depth <N>] [--format json|csv] [--output <FILE>] [--fields <F1,F2,...>]
+```
+
+| Flag | Description | Default |
+|---|---|---|
+| `--url`, `-u` | Target website URL to scrape. If omitted, opens interactive prompts. | None |
+| `--depth`, `-d` | Crawl depth (`0` = origin page only, `1` = origin + direct links, etc.). | `0` |
+| `--format`, `-f` | Output format: `json` or `csv`. | `json` |
+| `--output`, `-o` | Destination file path to save output. If omitted, prints to `stdout`. | `stdout` |
+| `--fields` | Comma-separated fields to extract (for Gemini AI engine). | `title, price, rating` |
+
+#### Example: Export Books to CSV File (Non-Interactive)
+
+```bash
+uv run books-scraper --url https://books.toscrape.com/ --depth 1 --format csv --output books_catalog.csv
+```
+
+---
+
+### Interactive Mode (Default Fallback)
+
+If run without `--url`, the tool prompts for parameters on `sys.stderr` while keeping `sys.stdout` pristine for piping:
+
+### Example 1: `books.toscrape.com` (BFS Crawl at Depth 0 or 1)
 
 ```text
 Enter the URL to scrape (default: https://books.toscrape.com/): https://books.toscrape.com/
+Enter crawl depth (0 for single page, 1 for immediate links, default: 0): 0
 ```
 
 **Standardized Output:**
@@ -105,10 +141,11 @@ Enter the URL to scrape (default: https://books.toscrape.com/): https://books.to
 ]
 ```
 
-### Example 2: External Websites (Gemini AI Engine)
+### Example 2: External Websites (Gemini AI Engine with Crawling)
 
 ```text
 Enter the URL to scrape (default: https://books.toscrape.com/): https://quotes.toscrape.com/
+Enter crawl depth (0 for single page, 1 for immediate links, default: 0): 1
 Enter target fields to extract separated by commas (default: title, price, rating): text, author, tags
 ```
 
@@ -122,6 +159,16 @@ Enter target fields to extract separated by commas (default: title, price, ratin
     "tags": ["change", "deep-thoughts", "thinking", "world"]
   }
 ]
+```
+
+---
+
+## Running Tests
+
+Execute the automated test suite with `uv`:
+
+```bash
+uv run python -m unittest discover -s tests -v
 ```
 
 ## Tested Websites
